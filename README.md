@@ -10,6 +10,12 @@ Module used to set up your internal load balancer, Cloudfront and a WAF.
 
 Check our [Examples](examples) for full usage information.
 
+## Upgrade notes
+
+Request bodies over 8 KB are now checked by the remaining WAF rules (IP reputation, SQL injection, anonymous IP and the
+IP rate limit). The `SizeRestrictions_BODY` override was `allow`, which skipped those rules; it is now `count`. Services
+that accept file uploads should test them before upgrading.
+
 <!-- BEGIN_TF_DOCS -->
 
 ## Resources
@@ -43,7 +49,7 @@ Check our [Examples](examples) for full usage information.
 | Name                                                                                                      | Description                                                                                                                                                                                                          | Type           | Default                      | Required |
 | --------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- | ---------------------------- | :------: |
 | <a name="input_acm_certificate_arn"></a> [acm\_certificate\_arn](#input_acm_certificate_arn)              | The ACM Cert ARN for the main domain.                                                                                                                                                                                | `string`       | n/a                          |   yes    |
-| <a name="input_allowed_country_codes"></a> [allowed\_country\_codes](#input_allowed_country_codes)        | The country codes to allow traffic from.                                                                                                                                                                             | `list(string)` | <pre>[<br/> "US"<br/>]</pre> |    no    |
+| <a name="input_allowed_country_codes"></a> [allowed\_country\_codes](#input_allowed_country_codes)        | The ISO 3166-1 alpha-2 country codes CloudFront serves; requests from other countries are blocked. An empty list allows all countries.                                                                               | `list(string)` | <pre>[<br/> "US"<br/>]</pre> |    no    |
 | <a name="input_api_health_check_path"></a> [api\_health\_check\_path](#input_api_health_check_path)       | The path of the health check endpoint on your API server.                                                                                                                                                            | `string`       | `"/health"`                  |    no    |
 | <a name="input_api_prefix"></a> [api\_prefix](#input_api_prefix)                                          | The prefix of the domain being used in the account. Defaults to api (i.e. api.your-domain.com)                                                                                                                       | `string`       | `"api"`                      |    no    |
 | <a name="input_domain"></a> [domain](#input_domain)                                                       | The main domain being used in the account. Will be prefixed with api\_prefix to control API traffic.                                                                                                                 | `string`       | n/a                          |   yes    |
