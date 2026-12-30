@@ -51,6 +51,13 @@ variable "acm_certificate_arn" {
   description = "The ACM Cert ARN for the main domain."
 }
 
+variable "ssl_policy" {
+  type        = string
+  default     = "ELBSecurityPolicy-TLS13-1-2-2021-06"
+  nullable    = false
+  description = "The TLS security policy for the HTTPS listeners. The default allows only TLS 1.2 and 1.3."
+}
+
 variable "secure_token" {
   type        = string
   default     = ""
@@ -74,6 +81,13 @@ variable "allowed_country_codes" {
   }
 }
 
+variable "block_anonymous_ips" {
+  type        = bool
+  default     = true
+  nullable    = false
+  description = "Whether to block VPN and hosting-provider traffic with the AWS anonymous IP rule group (AWSManagedRulesAnonymousIpList). false removes that rule."
+}
+
 variable "ip_rate_limit" {
   type        = number
   default     = 1000
@@ -84,4 +98,43 @@ variable "hosted_zone_id" {
   type        = string
   nullable    = false
   description = "The ID of the Hosted Zone to use for routing."
+}
+########################################################################################################################
+### Path Routes
+########################################################################################################################
+
+variable "path_routes" {
+  type = map(object({
+    path_patterns     = list(string)
+    health_check_path = string
+    priority          = optional(number)
+  }))
+  default     = {}
+  nullable    = false
+  description = "Extra routes that send path patterns to their own target group and prelive twin, keyed by a short name. Rules also match the API host, and the live rule requires the X-Allow header. Priority (1-9, below the default rules' 10) defaults to the route's position in key order."
+
+  validation {
+    condition     = alltrue([for r in values(var.path_routes) : length(r.path_patterns) > 0])
+    error_message = "Each path route needs at least one path pattern."
+  }
+
+  validation {
+    condition     = alltrue([for r in values(var.path_routes) : r.priority == null ? true : (r.priority >= 1 && r.priority <= 9)])
+    error_message = "A path route priority must be between 1 and 9, so it is evaluated before the default rules at priority 10."
+  }
+
+  validation {
+    condition     = length(var.path_routes) <= 9
+    error_message = "At most 9 path routes are supported."
+  }
+
+  validation {
+    condition     = alltrue([for k in keys(var.path_routes) : can(regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?$", k))])
+    error_message = "Path route names must be lowercase letters, digits, and inner hyphens, for use in target group names."
+  }
+
+  validation {
+    condition     = length(compact([for r in values(var.path_routes) : r.priority == null ? null : tostring(r.priority)])) == length(distinct(compact([for r in values(var.path_routes) : r.priority == null ? null : tostring(r.priority)])))
+    error_message = "Path route priorities must be unique."
+  }
 }

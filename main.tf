@@ -2,6 +2,15 @@ locals {
   secure_token    = var.secure_token == "" ? data.aws_ssm_parameter.secure_token[0].value : var.secure_token
   api_domain_name = "${var.api_prefix}.${var.domain}"
   origin_name     = "internal-alb-vpc-origin"
+
+  # Route priorities sit below the default rules' 10. Explicit priorities are kept; routes without one fill the free
+  # slots in key order.
+  route_explicit   = { for k, r in var.path_routes : k => r.priority if r.priority != null }
+  route_free_slots = [for p in range(1, 10) : p if !contains(values(local.route_explicit), p)]
+  route_unset_keys = [for k in sort(keys(var.path_routes)) : k if !contains(keys(local.route_explicit), k)]
+  route_priorities = merge(local.route_explicit, {
+    for i, k in local.route_unset_keys : k => local.route_free_slots[i]
+  })
 }
 
 ########################################################################################################################
@@ -58,7 +67,7 @@ resource "aws_lb_listener" "https" {
   load_balancer_arn = aws_alb.internal_load_balancer.arn
   port              = "443"
   protocol          = "HTTPS"
-  ssl_policy        = "ELBSecurityPolicy-2016-08"
+  ssl_policy        = var.ssl_policy
   certificate_arn   = var.acm_certificate_arn
 
   default_action {
@@ -71,7 +80,7 @@ resource "aws_lb_listener" "https_prelive" {
   load_balancer_arn = aws_alb.internal_load_balancer.arn
   port              = "9001"
   protocol          = "HTTPS"
-  ssl_policy        = "ELBSecurityPolicy-2016-08"
+  ssl_policy        = var.ssl_policy
   certificate_arn   = var.acm_certificate_arn
 
   default_action {
@@ -148,6 +157,110 @@ resource "aws_lb_listener_rule" "api_prelive" {
   action {
     type             = "forward"
     target_group_arn = aws_lb_target_group.api_prelive.arn
+  }
+
+  condition {
+    host_header {
+      values = [local.api_domain_name]
+    }
+  }
+}
+
+resource "aws_lb_target_group" "route" {
+  for_each = var.path_routes
+
+  name             = "${each.key}-${var.environment}-tg"
+  target_type      = "ip"
+  port             = 80
+  protocol         = "HTTP"
+  protocol_version = "HTTP1"
+  vpc_id           = var.vpc_id
+
+  health_check {
+    healthy_threshold   = 2
+    interval            = 5
+    timeout             = 2
+    protocol            = "HTTP"
+    matcher             = 200
+    unhealthy_threshold = 2
+    path                = each.value.health_check_path
+  }
+
+  lifecycle {
+    precondition {
+      condition     = length("${each.key}-${var.environment}-prelive-tg") <= 32
+      error_message = "The route name and environment make a target group name over 32 characters."
+    }
+  }
+}
+
+resource "aws_lb_target_group" "route_prelive" {
+  for_each = var.path_routes
+
+  name             = "${each.key}-${var.environment}-prelive-tg"
+  target_type      = "ip"
+  port             = 80
+  protocol         = "HTTP"
+  protocol_version = "HTTP1"
+  vpc_id           = var.vpc_id
+
+  health_check {
+    healthy_threshold   = 2
+    interval            = 5
+    timeout             = 2
+    protocol            = "HTTP"
+    matcher             = 200
+    unhealthy_threshold = 2
+    path                = each.value.health_check_path
+  }
+}
+
+resource "aws_lb_listener_rule" "route" {
+  for_each = var.path_routes
+
+  listener_arn = aws_lb_listener.https.arn
+  priority     = local.route_priorities[each.key]
+
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.route[each.key].arn
+  }
+
+  condition {
+    path_pattern {
+      values = each.value.path_patterns
+    }
+  }
+
+  condition {
+    http_header {
+      http_header_name = "X-Allow"
+      values           = [local.secure_token]
+    }
+  }
+
+  condition {
+    host_header {
+      values = [local.api_domain_name]
+    }
+  }
+}
+
+resource "aws_lb_listener_rule" "route_prelive" {
+  for_each = var.path_routes
+
+  listener_arn = aws_lb_listener.https_prelive.arn
+  priority     = local.route_priorities[each.key]
+
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.route_prelive[each.key].arn
+  }
+
+  condition {
+    path_pattern {
+      values = each.value.path_patterns
+    }
   }
 
   condition {
@@ -403,25 +516,29 @@ resource "aws_wafv2_web_acl" "waf" {
     }
   }
 
-  rule {
-    name     = "AWS-AWSManagedRulesAnonymousIpList"
-    priority = 3
+  dynamic "rule" {
+    for_each = var.block_anonymous_ips ? [1] : []
 
-    override_action {
-      none {}
-    }
+    content {
+      name     = "AWS-AWSManagedRulesAnonymousIpList"
+      priority = 3
 
-    statement {
-      managed_rule_group_statement {
-        name        = "AWSManagedRulesAnonymousIpList"
-        vendor_name = "AWS"
+      override_action {
+        none {}
       }
-    }
 
-    visibility_config {
-      cloudwatch_metrics_enabled = false
-      metric_name                = "AWS-AWSManagedRulesAnonymousIpList"
-      sampled_requests_enabled   = false
+      statement {
+        managed_rule_group_statement {
+          name        = "AWSManagedRulesAnonymousIpList"
+          vendor_name = "AWS"
+        }
+      }
+
+      visibility_config {
+        cloudwatch_metrics_enabled = false
+        metric_name                = "AWS-AWSManagedRulesAnonymousIpList"
+        sampled_requests_enabled   = false
+      }
     }
   }
 
